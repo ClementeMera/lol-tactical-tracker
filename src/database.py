@@ -1,4 +1,4 @@
-"""Gestión de base de datos SQLite para cachear perfiles y partidas de Riot API."""
+"""Gestión de base de datos SQLite para cachear perfiles, partidas y metadatos de Data Dragon."""
 
 from __future__ import annotations
 
@@ -17,6 +17,9 @@ DB_PATH = DATA_DIR / "matches_cache.db"
 DEMO_GAME_NAME = "EKKO ARCANE MVP"
 DEMO_TAG_LINE = "0000"
 DEMO_PUUID = "demo-ekko-arcane-mvp-0000-las-puuid"
+DEMO_REGION = "LAS"
+DEMO_PROFILE_ICON_ID = 5064
+DEMO_SUMMONER_LEVEL = 248
 
 
 @contextmanager
@@ -36,7 +39,7 @@ def get_connection(db_path: Path = DB_PATH) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
-    """Inicializa las tablas de caché de perfiles y partidas."""
+    """Inicializa y migra las tablas de caché de perfiles, partidas y metadatos."""
     with get_connection(db_path) as conn:
         conn.execute(
             """
@@ -44,10 +47,29 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 puuid TEXT PRIMARY KEY,
                 game_name TEXT NOT NULL,
                 tag_line TEXT NOT NULL,
+                region TEXT NOT NULL DEFAULT 'LAS',
+                profile_icon_id INTEGER NOT NULL DEFAULT 29,
+                summoner_level INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL
             )
             """
         )
+
+        # Migración segura para bases de datos existentes
+        existing_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(profiles)").fetchall()
+        }
+        if "region" not in existing_cols:
+            conn.execute("ALTER TABLE profiles ADD COLUMN region TEXT NOT NULL DEFAULT 'LAS'")
+        if "profile_icon_id" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE profiles ADD COLUMN profile_icon_id INTEGER NOT NULL DEFAULT 29"
+            )
+        if "summoner_level" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE profiles ADD COLUMN summoner_level INTEGER NOT NULL DEFAULT 1"
+            )
+
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_profiles_riot_id
@@ -71,21 +93,89 @@ def init_db(db_path: Path = DB_PATH) -> None:
             ON matches (puuid, created_at DESC)
             """
         )
-        conn.commit()
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+def get_metadata(
+    key: str,
+    max_age_seconds: Optional[int] = None,
+    db_path: Path = DB_PATH,
+) -> Optional[str]:
+    """Obtiene un valor de metadatos cacheado en SQLite, validando opcionalmente su vigencia."""
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT value, updated_at FROM app_metadata WHERE key = ?",
+            (key,),
+        ).fetchone()
+    if not row:
+        return None
+    if max_age_seconds is not None:
+        try:
+            updated = datetime.fromisoformat(row["updated_at"])
+            age = (datetime.now(timezone.utc) - updated).total_seconds()
+            if age > max_age_seconds:
+                return None
+        except ValueError:
+            return None
+    return str(row["value"])
+
+
+def set_metadata(key: str, value: str, db_path: Path = DB_PATH) -> None:
+    """Guarda o actualiza un valor de metadatos en SQLite."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO app_metadata (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, value, now_iso),
+        )
 
 
 def upsert_profile(
     puuid: str,
     game_name: str,
     tag_line: str,
+    region: str = "LAS",
+    profile_icon_id: Optional[int] = None,
+    summoner_level: Optional[int] = None,
     db_path: Path = DB_PATH,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Guarda o actualiza un perfil de jugador en el caché SQLite."""
     now_iso = datetime.now(timezone.utc).isoformat()
     clean_name = game_name.strip()
     clean_tag = tag_line.strip()
+    clean_region = (region or "LAS").strip().upper()
 
     with get_connection(db_path) as conn:
+        existing = conn.execute(
+            "SELECT profile_icon_id, summoner_level FROM profiles WHERE puuid = ?",
+            (puuid,),
+        ).fetchone()
+
+        resolved_icon = (
+            int(profile_icon_id)
+            if profile_icon_id is not None
+            else (int(existing["profile_icon_id"]) if existing else 29)
+        )
+        resolved_level = (
+            int(summoner_level)
+            if summoner_level is not None
+            else (int(existing["summoner_level"]) if existing else 1)
+        )
+
         # Si existía un perfil demo previo para el mismo Riot ID y llega uno real,
         # eliminamos la entrada demo para evitar ambigüedades al buscar por Riot ID.
         if puuid != DEMO_PUUID:
@@ -101,21 +191,36 @@ def upsert_profile(
 
         conn.execute(
             """
-            INSERT INTO profiles (puuid, game_name, tag_line, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO profiles (
+                puuid, game_name, tag_line, region, profile_icon_id, summoner_level, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(puuid) DO UPDATE SET
                 game_name = excluded.game_name,
                 tag_line = excluded.tag_line,
+                region = excluded.region,
+                profile_icon_id = excluded.profile_icon_id,
+                summoner_level = excluded.summoner_level,
                 updated_at = excluded.updated_at
             """,
-            (puuid, clean_name, clean_tag, now_iso),
+            (
+                puuid,
+                clean_name,
+                clean_tag,
+                clean_region,
+                resolved_icon,
+                resolved_level,
+                now_iso,
+            ),
         )
-        conn.commit()
 
     return {
         "puuid": puuid,
         "game_name": clean_name,
         "tag_line": clean_tag,
+        "region": clean_region,
+        "profile_icon_id": resolved_icon,
+        "summoner_level": resolved_level,
         "updated_at": now_iso,
     }
 
@@ -123,33 +228,54 @@ def upsert_profile(
 def get_profile_by_riot_id(
     game_name: str,
     tag_line: str,
+    region: Optional[str] = None,
     db_path: Path = DB_PATH,
-) -> Optional[dict[str, str]]:
-    """Busca un perfil en caché por game_name y tag_line (insensible a mayúsculas)."""
+) -> Optional[dict[str, Any]]:
+    """Busca un perfil en caché por game_name y tag_line (priorizando región si se indica)."""
+    clean_name = game_name.strip()
+    clean_tag = tag_line.strip()
+    clean_region = region.strip().upper() if region else None
+
     with get_connection(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT puuid, game_name, tag_line, updated_at
-            FROM profiles
-            WHERE game_name = ? COLLATE NOCASE
-              AND tag_line = ? COLLATE NOCASE
-            ORDER BY CASE WHEN puuid = ? THEN 1 ELSE 0 END, updated_at DESC
-            LIMIT 1
-            """,
-            (game_name.strip(), tag_line.strip(), DEMO_PUUID),
-        ).fetchone()
+        if clean_region:
+            row = conn.execute(
+                """
+                SELECT puuid, game_name, tag_line, region, profile_icon_id, summoner_level, updated_at
+                FROM profiles
+                WHERE game_name = ? COLLATE NOCASE
+                  AND tag_line = ? COLLATE NOCASE
+                ORDER BY
+                  CASE WHEN region = ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                  CASE WHEN puuid = ? THEN 1 ELSE 0 END,
+                  updated_at DESC
+                LIMIT 1
+                """,
+                (clean_name, clean_tag, clean_region, DEMO_PUUID),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT puuid, game_name, tag_line, region, profile_icon_id, summoner_level, updated_at
+                FROM profiles
+                WHERE game_name = ? COLLATE NOCASE
+                  AND tag_line = ? COLLATE NOCASE
+                ORDER BY CASE WHEN puuid = ? THEN 1 ELSE 0 END, updated_at DESC
+                LIMIT 1
+                """,
+                (clean_name, clean_tag, DEMO_PUUID),
+            ).fetchone()
     return dict(row) if row else None
 
 
 def get_profile_by_puuid(
     puuid: str,
     db_path: Path = DB_PATH,
-) -> Optional[dict[str, str]]:
+) -> Optional[dict[str, Any]]:
     """Busca un perfil en caché por PUUID."""
     with get_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT puuid, game_name, tag_line, updated_at
+            SELECT puuid, game_name, tag_line, region, profile_icon_id, summoner_level, updated_at
             FROM profiles
             WHERE puuid = ?
             """,
@@ -178,7 +304,6 @@ def save_match(
             """,
             (match_id, puuid, payload, now_iso),
         )
-        conn.commit()
 
 
 def get_cached_match(
@@ -233,8 +358,11 @@ def _build_demo_match(
     """Construye una partida con esquema realista Match-V5 de Riot (región LAS / LA2)."""
     match_id = f"LA2_1498765{400 + index:03d}"
     duration_sec = int(spec["duration_min"] * 60)
-    # Espaciar partidas de forma realista (entre 3 y 14 horas entre cada una)
-    game_creation = base_timestamp_ms - (15 - index) * 7 * 3600 * 1000 - (index % 3) * 1800 * 1000
+    game_creation = (
+        base_timestamp_ms
+        - (15 - index) * 7 * 3600 * 1000
+        - (index % 3) * 1800 * 1000
+    )
     win = bool(spec["win"])
     player_team_id = 100 if index % 2 == 0 else 200
     enemy_team_id = 200 if player_team_id == 100 else 100
@@ -272,7 +400,6 @@ def _build_demo_match(
     participants: list[dict[str, Any]] = []
     participant_puuids: list[str] = [DEMO_PUUID]
 
-    # Participante principal: EKKO ARCANE MVP#0000
     participants.append(
         {
             "puuid": DEMO_PUUID,
@@ -310,7 +437,6 @@ def _build_demo_match(
         }
     )
 
-    # 4 aliados sintéticos para calcular daño de equipo y kill participation reales
     for idx, ally_role in enumerate(ally_roles):
         a_puuid = f"demo-ally-{index}-{idx}"
         participant_puuids.append(a_puuid)
@@ -342,7 +468,6 @@ def _build_demo_match(
             }
         )
 
-    # 5 rivales sintéticos
     for idx, e_role in enumerate(enemy_roles):
         e_puuid = f"demo-enemy-{index}-{idx}"
         participant_puuids.append(e_puuid)
@@ -362,7 +487,9 @@ def _build_demo_match(
                 "assists": max(1, round(enemy_kills * 0.35)),
                 "totalMinionsKilled": 170 if e_role != "UTILITY" else 30,
                 "neutralMinionsKilled": 90 if e_role == "JUNGLE" else 6,
-                "totalDamageDealtToChampions": int(damage * (0.78 if e_role != "UTILITY" else 0.35)),
+                "totalDamageDealtToChampions": int(
+                    damage * (0.78 if e_role != "UTILITY" else 0.35)
+                ),
                 "visionScore": 42 if e_role == "UTILITY" else 20,
                 "visionWardsBoughtInGame": 3 if e_role == "UTILITY" else 1,
                 "goldEarned": int(gold * 0.85),
@@ -404,23 +531,34 @@ def _build_demo_match(
 
 
 def seed_demo_data(force: bool = False, db_path: Path = DB_PATH) -> int:
-    """Carga 15 partidas realistas de ejemplo para EKKO ARCANE MVP#0000 (región LAS).
-
-    Retorna la cantidad de partidas insertadas (0 si ya existían y `force=False`).
-    """
+    """Carga 15 partidas realistas de ejemplo para EKKO ARCANE MVP#0000 (región LAS)."""
     init_db(db_path)
 
     existing = get_cached_matches_for_puuid(DEMO_PUUID, limit=20, db_path=db_path)
     if existing and not force:
-        # Garantiza que el perfil demo siga presente si no hay un perfil real sobrescribiéndolo
         if not get_profile_by_riot_id(DEMO_GAME_NAME, DEMO_TAG_LINE, db_path=db_path):
-            upsert_profile(DEMO_PUUID, DEMO_GAME_NAME, DEMO_TAG_LINE, db_path=db_path)
+            upsert_profile(
+                DEMO_PUUID,
+                DEMO_GAME_NAME,
+                DEMO_TAG_LINE,
+                region=DEMO_REGION,
+                profile_icon_id=DEMO_PROFILE_ICON_ID,
+                summoner_level=DEMO_SUMMONER_LEVEL,
+                db_path=db_path,
+            )
         return 0
 
-    upsert_profile(DEMO_PUUID, DEMO_GAME_NAME, DEMO_TAG_LINE, db_path=db_path)
+    upsert_profile(
+        DEMO_PUUID,
+        DEMO_GAME_NAME,
+        DEMO_TAG_LINE,
+        region=DEMO_REGION,
+        profile_icon_id=DEMO_PROFILE_ICON_ID,
+        summoner_level=DEMO_SUMMONER_LEVEL,
+        db_path=db_path,
+    )
 
     demo_specs: list[dict[str, Any]] = [
-        # Partida 1 (más antigua) -> 15 (más reciente), progresión táctica realista
         {
             "champion": "Ekko", "role": "MIDDLE", "win": True, "duration_min": 29.4,
             "kills": 11, "deaths": 3, "assists": 8, "team_kills": 28, "enemy_kills": 19,
@@ -437,9 +575,9 @@ def seed_demo_data(force: bool = False, db_path: Path = DB_PATH) -> int:
         },
         {
             "champion": "Sylas", "role": "MIDDLE", "win": False, "duration_min": 34.2,
-            "kills": 6, "deaths": 6, "assists": 7, "team_kills": 22, "enemy_kills": 32,
-            "lane_cs": 224, "jungle_cs": 10, "damage": 25400, "vision_score": 28,
-            "control_wards": 2, "gold": 12800, "obj_damage": 6200, "turrets": 1,
+            "kills": 6, "deaths": 7, "assists": 7, "team_kills": 22, "enemy_kills": 32,
+            "lane_cs": 168, "jungle_cs": 8, "damage": 25400, "vision_score": 19,
+            "control_wards": 0, "gold": 12800, "obj_damage": 3900, "turrets": 0,
             "queue_id": 420,
         },
         {
@@ -458,9 +596,9 @@ def seed_demo_data(force: bool = False, db_path: Path = DB_PATH) -> int:
         },
         {
             "champion": "Viego", "role": "JUNGLE", "win": False, "duration_min": 28.0,
-            "kills": 5, "deaths": 5, "assists": 6, "team_kills": 17, "enemy_kills": 26,
-            "lane_cs": 22, "jungle_cs": 154, "damage": 16200, "vision_score": 32,
-            "control_wards": 3, "gold": 10800, "obj_damage": 14200, "turrets": 1,
+            "kills": 5, "deaths": 6, "assists": 5, "team_kills": 23, "enemy_kills": 26,
+            "lane_cs": 18, "jungle_cs": 124, "damage": 16200, "vision_score": 18,
+            "control_wards": 1, "gold": 10800, "obj_damage": 8100, "turrets": 0,
             "queue_id": 420,
         },
         {
@@ -472,9 +610,9 @@ def seed_demo_data(force: bool = False, db_path: Path = DB_PATH) -> int:
         },
         {
             "champion": "Ekko", "role": "MIDDLE", "win": False, "duration_min": 37.5,
-            "kills": 8, "deaths": 5, "assists": 9, "team_kills": 26, "enemy_kills": 33,
-            "lane_cs": 268, "jungle_cs": 18, "damage": 31400, "vision_score": 41,
-            "control_wards": 3, "gold": 15600, "obj_damage": 11800, "turrets": 2,
+            "kills": 8, "deaths": 6, "assists": 9, "team_kills": 26, "enemy_kills": 33,
+            "lane_cs": 238, "jungle_cs": 14, "damage": 31400, "vision_score": 25,
+            "control_wards": 1, "gold": 16200, "obj_damage": 4800, "turrets": 1,
             "queue_id": 420,
         },
         {
@@ -494,15 +632,15 @@ def seed_demo_data(force: bool = False, db_path: Path = DB_PATH) -> int:
         {
             "champion": "Sylas", "role": "MIDDLE", "win": True, "duration_min": 29.0,
             "kills": 9, "deaths": 4, "assists": 12, "team_kills": 31, "enemy_kills": 22,
-            "lane_cs": 205, "jungle_cs": 11, "damage": 26400, "vision_score": 31,
-            "control_wards": 2, "gold": 13400, "obj_damage": 8900, "turrets": 2,
+            "lane_cs": 185, "jungle_cs": 9, "damage": 26400, "vision_score": 24,
+            "control_wards": 1, "gold": 13400, "obj_damage": 6100, "turrets": 1,
             "queue_id": 420,
         },
         {
             "champion": "Ahri", "role": "MIDDLE", "win": False, "duration_min": 32.4,
-            "kills": 4, "deaths": 4, "assists": 11, "team_kills": 21, "enemy_kills": 28,
-            "lane_cs": 236, "jungle_cs": 8, "damage": 22900, "vision_score": 45,
-            "control_wards": 5, "gold": 12200, "obj_damage": 5400, "turrets": 1,
+            "kills": 4, "deaths": 5, "assists": 11, "team_kills": 21, "enemy_kills": 28,
+            "lane_cs": 166, "jungle_cs": 6, "damage": 22900, "vision_score": 41,
+            "control_wards": 4, "gold": 12200, "obj_damage": 3800, "turrets": 0,
             "queue_id": 420,
         },
         {
@@ -514,9 +652,9 @@ def seed_demo_data(force: bool = False, db_path: Path = DB_PATH) -> int:
         },
         {
             "champion": "Ekko", "role": "MIDDLE", "win": False, "duration_min": 35.6,
-            "kills": 9, "deaths": 7, "assists": 8, "team_kills": 25, "enemy_kills": 34,
-            "lane_cs": 248, "jungle_cs": 14, "damage": 28700, "vision_score": 34,
-            "control_wards": 2, "gold": 14450, "obj_damage": 10300, "turrets": 2,
+            "kills": 9, "deaths": 8, "assists": 8, "team_kills": 25, "enemy_kills": 34,
+            "lane_cs": 182, "jungle_cs": 10, "damage": 28700, "vision_score": 21,
+            "control_wards": 0, "gold": 14450, "obj_damage": 4200, "turrets": 1,
             "queue_id": 420,
         },
         {

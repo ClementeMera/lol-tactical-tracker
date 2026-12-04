@@ -1,4 +1,4 @@
-"""Motor de análisis táctico y cálculo de métricas de League of Legends."""
+"""Motor de análisis táctico, iconos Data Dragon y coaching de League of Legends."""
 
 from __future__ import annotations
 
@@ -6,6 +6,9 @@ import statistics
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Optional
+
+from src.coach import build_global_coaching, evaluate_match_coaching
+from src.riot_client import DEFAULT_DDRAGON_VERSION, build_champion_icon_url
 
 QUEUE_NAMES: dict[int, str] = {
     400: "Normal Draft",
@@ -87,36 +90,28 @@ def _compute_tactical_tags(
     first_blood = bool(participant.get("firstBloodKill") or participant.get("firstBloodAssist"))
     early_lead = bool(challenges.get("earlyLaningPhaseGoldExpAdvantage", 0))
 
-    # 1. Control de Visión
     vision_threshold = 1.75 if role == "SUPPORT" else 1.15
     if vspm >= vision_threshold or control_wards >= 3:
         tags.append("Control de Visión")
 
-    # 2. Impacto Temprano
     if first_blood or early_lead:
         tags.append("Impacto Temprano")
 
-    # 3. Alta Participación
     if kp >= 65.0:
         tags.append("Alta Participación")
 
-    # 4. Carry de Daño
     if dpm >= 780.0 or team_damage_share >= 28.0:
         tags.append("Carry de Daño")
 
-    # 5. Presión de Objetivos
     if obj_damage >= 14000 or turrets >= 3:
         tags.append("Presión de Objetivos")
 
-    # 6. Farmeo Sólido
-    if role != "SUPPORT" and cs_per_min >= 7.2:
+    if role not in ("SUPPORT", "ARAM") and cs_per_min >= 7.2:
         tags.append("Farmeo Sólido")
 
-    # 7. Supervivencia / Inmortal
     if deaths <= 1 and (kills + assists) >= 6:
         tags.append("Inmortal")
 
-    # Fallback para partidas complicadas o neutras
     if not tags:
         if deaths >= 6 and not participant.get("win", False):
             tags.append("Bajo Presión")
@@ -177,15 +172,15 @@ def analyze_player_matches(
     puuid: str,
     game_name: str = "",
     tag_line: str = "",
+    ddragon_version: str = DEFAULT_DDRAGON_VERSION,
 ) -> dict[str, Any]:
-    """Procesa una lista de partidas Match-V5 y retorna KPIs, consistencia y desgloses."""
+    """Procesa partidas Match-V5 y retorna KPIs, iconos, coaching por partida y plan global."""
     processed_matches: list[dict[str, Any]] = []
 
     for match in matches:
         info = match.get("info", {})
         metadata = match.get("metadata", {})
         duration_sec = int(info.get("gameDuration", 0))
-        # Ignorar remakes (< 3 minutos) si hay suficientes partidas
         if duration_sec < 180 and len(matches) > 1:
             continue
 
@@ -218,9 +213,12 @@ def analyze_player_matches(
 
         vision_score = int(participant.get("visionScore", 0))
         vspm = round(vision_score / duration_min, 2)
+        control_wards = int(participant.get("visionWardsBoughtInGame", 0))
 
         gold = int(participant.get("goldEarned", 0))
         gpm = round(gold / duration_min, 1)
+        objective_damage = int(participant.get("damageDealtToObjectives", 0))
+        turret_takedowns = int(participant.get("turretTakedowns", 0))
 
         game_mode = str(info.get("gameMode", "CLASSIC"))
         queue_id = int(info.get("queueId", 0))
@@ -228,6 +226,7 @@ def analyze_player_matches(
         role = _normalize_role(participant, game_mode)
         win = bool(participant.get("win", False))
         champion = str(participant.get("championName", "Unknown"))
+        champion_icon_url = build_champion_icon_url(ddragon_version, champion)
 
         game_creation_ms = int(info.get("gameCreation", 0))
         if game_creation_ms > 0:
@@ -258,65 +257,71 @@ def analyze_player_matches(
             win=win,
         )
 
-        processed_matches.append(
-            {
-                "match_id": metadata.get("matchId", ""),
-                "timestamp": game_creation_ms,
-                "date_label": date_label,
-                "date_iso": date_iso,
-                "queue_id": queue_id,
-                "queue_name": queue_name,
-                "duration_seconds": duration_sec,
-                "duration_formatted": f"{duration_sec // 60}:{duration_sec % 60:02d}",
-                "champion": champion,
-                "role": role,
-                "win": win,
-                "kills": kills,
-                "deaths": deaths,
-                "assists": assists,
-                "kda": kda,
-                "kp": kp,
-                "cs": cs,
-                "cs_per_min": cs_per_min,
-                "damage": damage,
-                "dpm": dpm,
-                "team_damage_share": team_damage_share,
-                "vision_score": vision_score,
-                "vspm": vspm,
-                "gold": gold,
-                "gpm": gpm,
-                "performance_score": performance_score,
-                "tactical_tags": tactical_tags,
-            }
-        )
+        match_entry: dict[str, Any] = {
+            "match_id": metadata.get("matchId", ""),
+            "timestamp": game_creation_ms,
+            "date_label": date_label,
+            "date_iso": date_iso,
+            "queue_id": queue_id,
+            "queue_name": queue_name,
+            "duration_seconds": duration_sec,
+            "duration_formatted": f"{duration_sec // 60}:{duration_sec % 60:02d}",
+            "champion": champion,
+            "champion_icon_url": champion_icon_url,
+            "role": role,
+            "win": win,
+            "kills": kills,
+            "deaths": deaths,
+            "assists": assists,
+            "kda": kda,
+            "kp": kp,
+            "cs": cs,
+            "cs_per_min": cs_per_min,
+            "damage": damage,
+            "dpm": dpm,
+            "team_damage_share": team_damage_share,
+            "vision_score": vision_score,
+            "vspm": vspm,
+            "control_wards": control_wards,
+            "gold": gold,
+            "gpm": gpm,
+            "objective_damage": objective_damage,
+            "turret_takedowns": turret_takedowns,
+            "performance_score": performance_score,
+            "tactical_tags": tactical_tags,
+        }
+        match_entry["coaching_tips"] = evaluate_match_coaching(match_entry, participant)
+        processed_matches.append(match_entry)
 
-    # Ordenar más reciente primero
     processed_matches.sort(key=lambda m: m["timestamp"], reverse=True)
     total = len(processed_matches)
 
     if total == 0:
+        empty_summary = {
+            "total_matches": 0,
+            "wins": 0,
+            "losses": 0,
+            "winrate": 0.0,
+            "avg_kda": 0.0,
+            "avg_kills": 0.0,
+            "avg_deaths": 0.0,
+            "avg_assists": 0.0,
+            "avg_kp": 0.0,
+            "avg_cs_per_min": 0.0,
+            "avg_dpm": 0.0,
+            "avg_vspm": 0.0,
+            "avg_gpm": 0.0,
+        }
+        empty_consistency = {
+            "index": 0.0,
+            "std_dev": 0.0,
+            "avg_performance_score": 0.0,
+            "rating": "Sin datos",
+        }
         return {
-            "summary": {
-                "total_matches": 0,
-                "wins": 0,
-                "losses": 0,
-                "winrate": 0.0,
-                "avg_kda": 0.0,
-                "avg_kills": 0.0,
-                "avg_deaths": 0.0,
-                "avg_assists": 0.0,
-                "avg_kp": 0.0,
-                "avg_cs_per_min": 0.0,
-                "avg_dpm": 0.0,
-                "avg_vspm": 0.0,
-                "avg_gpm": 0.0,
-            },
-            "consistency": {
-                "index": 0.0,
-                "std_dev": 0.0,
-                "avg_performance_score": 0.0,
-                "rating": "Sin datos",
-            },
+            "summary": empty_summary,
+            "consistency": empty_consistency,
+            "coaching": build_global_coaching(empty_summary, empty_consistency, [], []),
             "by_champion": [],
             "by_role": [],
             "evolution": [],
@@ -348,11 +353,9 @@ def analyze_player_matches(
         "avg_gpm": round(sum(m["gpm"] for m in processed_matches) / total, 1),
     }
 
-    # Índice de Consistencia (0-100) basado en desviación estándar del rendimiento por partida
     scores = [m["performance_score"] for m in processed_matches]
     avg_perf = round(sum(scores) / total, 1)
     std_dev = round(statistics.pstdev(scores), 2) if total > 1 else 0.0
-    # Penalización escalada sobre la desviación estándar (std_dev ~ 0 -> 100, std_dev >= 40 -> 0)
     consistency_index = round(max(0.0, min(100.0, 100.0 - (std_dev * 2.5))), 1)
 
     consistency = {
@@ -362,7 +365,6 @@ def analyze_player_matches(
         "rating": _consistency_rating(consistency_index),
     }
 
-    # Desglose por campeón
     champ_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for m in processed_matches:
         champ_groups[m["champion"]].append(m)
@@ -377,6 +379,7 @@ def analyze_player_matches(
         by_champion.append(
             {
                 "champion": champ,
+                "champion_icon_url": build_champion_icon_url(ddragon_version, champ),
                 "games": c_games,
                 "wins": c_wins,
                 "losses": c_games - c_wins,
@@ -391,7 +394,6 @@ def analyze_player_matches(
         )
     by_champion.sort(key=lambda c: (-c["games"], -c["winrate"], -c["avg_kda"]))
 
-    # Desglose por rol
     role_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for m in processed_matches:
         role_groups[m["role"]].append(m)
@@ -419,13 +421,15 @@ def analyze_player_matches(
         )
     by_role.sort(key=lambda r: (-r["games"], -r["winrate"]))
 
-    # Serie cronológica (de la más antigua a la más reciente) para gráficos de evolución
+    coaching = build_global_coaching(summary, consistency, processed_matches, by_role)
+
     chronological = list(reversed(processed_matches))
     evolution = [
         {
             "label": f"P{idx} · {m['champion']}",
             "short_label": f"P{idx}",
             "champion": m["champion"],
+            "champion_icon_url": m["champion_icon_url"],
             "role": m["role"],
             "win": m["win"],
             "kda": m["kda"],
@@ -441,6 +445,7 @@ def analyze_player_matches(
     return {
         "summary": summary,
         "consistency": consistency,
+        "coaching": coaching,
         "by_champion": by_champion,
         "by_role": by_role,
         "evolution": evolution,

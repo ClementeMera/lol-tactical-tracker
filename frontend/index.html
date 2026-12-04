@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LoL Tactical Tracker · LAS</title>
+  <title>LoL Tactical Tracker · Coach &amp; Analítica</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap"
     rel="stylesheet"
   />
   <link rel="stylesheet" href="/style.css" />
@@ -15,107 +15,188 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
   <div class="app-shell">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">LT</div>
-        <div>
-          <h1>LoL Tactical Tracker</h1>
-          <p class="brand-subtitle">Analítica táctica · Región <span class="region-tag">LAS</span></p>
+      <div class="topbar-inner">
+        <div class="topbar-row">
+          <div class="brand">
+            <div class="brand-mark" aria-hidden="true">LT</div>
+            <div>
+              <h1>LoL Tactical Tracker</h1>
+              <p class="brand-subtitle">
+                Analítica táctica &amp; Coaching · Multi-Región <span class="region-highlight">LAS</span>
+              </p>
+            </div>
+          </div>
+
+          <form id="search-form" class="search-bar" autocomplete="off">
+            <div class="search-field">
+              <label for="riot-id-input" class="sr-only">Riot ID (Nombre#TAG)</label>
+              <input
+                id="riot-id-input"
+                type="text"
+                placeholder="TuNombre#LAS o EKKO ARCANE MVP#0000"
+                value="EKKO ARCANE MVP#0000"
+                required
+              />
+            </div>
+
+            <select id="region-select" class="select-control" aria-label="Región o servidor">
+              <option value="LAS" selected>LAS</option>
+              <option value="LAN">LAN</option>
+              <option value="BR">BR</option>
+              <option value="NA">NA</option>
+              <option value="EUW">EUW</option>
+            </select>
+
+            <select id="match-count" class="select-control" aria-label="Cantidad de partidas">
+              <option value="10">10 partidas</option>
+              <option value="15" selected>15 partidas</option>
+              <option value="20">20 partidas</option>
+            </select>
+
+            <button type="submit" id="analyze-btn" class="btn btn-primary">
+              Buscar mi perfil
+            </button>
+
+            <button type="button" id="quick-demo-btn" class="btn btn-secondary">
+              Cargar Demo (EKKO ARCANE MVP#0000)
+            </button>
+
+            <button
+              type="button"
+              id="toggle-apikey-btn"
+              class="btn btn-icon"
+              aria-expanded="false"
+              aria-controls="apikey-drawer"
+              title="Usar una Riot API Key temporal en esta sesión"
+            >
+              <span class="key-dot" id="apikey-status-dot"></span>
+              API Key
+            </button>
+          </form>
+        </div>
+
+        <!-- Drawer opcional para API Key temporal en sesión -->
+        <div id="apikey-drawer" class="apikey-drawer hidden">
+          <div class="apikey-drawer-inner">
+            <div class="apikey-copy">
+              <strong>Riot API Key temporal (solo en esta sesión del navegador)</strong>
+              <p>
+                Se envía únicamente en el encabezado <code>X-Riot-Api-Key</code> para consultar perfiles nuevos
+                si tu clave en <code>.env</code> expiró. Consíguela gratis en
+                <a href="https://developer.riotgames.com/" target="_blank" rel="noopener noreferrer">
+                  developer.riotgames.com
+                </a>.
+              </p>
+            </div>
+            <div class="apikey-controls">
+              <input
+                id="session-apikey-input"
+                type="password"
+                placeholder="RGAPI-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                autocomplete="off"
+              />
+              <button type="button" id="save-apikey-btn" class="btn btn-primary btn-sm">Aplicar</button>
+              <button type="button" id="clear-apikey-btn" class="btn btn-ghost-muted btn-sm">Limpiar</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chips de búsquedas recientes (localStorage) -->
+        <div id="recent-searches-bar" class="recent-bar hidden" aria-label="Perfiles buscados recientemente">
+          <span class="recent-label">Recientes:</span>
+          <div id="recent-chips" class="recent-chips"></div>
         </div>
       </div>
-
-      <form id="search-form" class="search-controls" autocomplete="off">
-        <div class="input-group">
-          <label for="riot-id-input" class="sr-only">Riot ID (Nombre#TAG)</label>
-          <input
-            id="riot-id-input"
-            type="text"
-            placeholder="EKKO ARCANE MVP#0000"
-            value="EKKO ARCANE MVP#0000"
-            required
-          />
-        </div>
-        <select id="match-count" aria-label="Cantidad de partidas">
-          <option value="10">10 partidas</option>
-          <option value="15" selected>15 partidas</option>
-          <option value="20">20 partidas</option>
-        </select>
-        <button type="submit" id="analyze-btn" class="btn btn-primary">Analizar</button>
-        <button type="button" id="quick-demo-btn" class="btn btn-ghost">
-          Analizar EKKO ARCANE MVP#0000
-        </button>
-      </form>
     </header>
 
     <main class="container">
-      <!-- Estado de carga / error -->
+      <!-- Estado de carga / aviso amigable / error -->
       <section id="feedback-banner" class="banner hidden" role="status" aria-live="polite"></section>
 
-      <!-- Encabezado del jugador -->
-      <section id="player-header" class="player-header hidden">
-        <div class="player-identity">
-          <div class="player-avatar" id="player-avatar">EK</div>
-          <div>
-            <div class="player-title-row">
+      <!-- Header de Perfil con Icono Oficial Data Dragon -->
+      <section id="player-header" class="profile-hero glass-card hidden fade-in">
+        <div class="profile-left">
+          <div class="avatar-ring">
+            <img
+              id="player-icon-img"
+              class="player-icon-img"
+              src=""
+              alt="Icono de perfil del invocador"
+              loading="eager"
+            />
+            <span id="player-icon-fallback" class="avatar-fallback hidden">EK</span>
+            <span id="player-level-badge" class="level-badge">Nv. --</span>
+          </div>
+
+          <div class="profile-meta">
+            <div class="profile-title-row">
               <h2 id="player-riot-id">EKKO ARCANE MVP#0000</h2>
-              <span class="pill pill-region">LAS · Americas</span>
+              <span id="player-region-pill" class="pill pill-region">LAS</span>
+              <span id="patch-pill" class="pill pill-patch">Parche --</span>
               <span id="source-pill" class="pill pill-source">Caché SQLite</span>
             </div>
-            <p id="source-notice" class="player-notice"></p>
+            <p id="source-notice" class="profile-notice"></p>
           </div>
         </div>
-        <div class="player-record">
-          <span class="record-label">Muestra analizada</span>
-          <strong id="sample-summary">15 partidas</strong>
+
+        <div class="profile-right">
+          <div id="streak-badge" class="streak-pill streak-neutral">Sin racha</div>
+          <div class="sample-stat">
+            <span class="sample-label">Muestra analizada</span>
+            <strong id="sample-summary">15 partidas</strong>
+          </div>
         </div>
       </section>
 
       <!-- Tarjetas KPI -->
-      <section id="kpi-section" class="kpi-grid hidden" aria-label="Indicadores clave de rendimiento">
-        <article class="kpi-card">
+      <section id="kpi-section" class="kpi-grid hidden fade-in" aria-label="Indicadores clave de rendimiento">
+        <article class="kpi-card glass-card">
           <span class="kpi-label">Winrate</span>
           <div class="kpi-value" id="kpi-winrate">--%</div>
           <span class="kpi-sub" id="kpi-record">0V · 0D</span>
         </article>
 
-        <article class="kpi-card">
+        <article class="kpi-card glass-card">
           <span class="kpi-label">KDA Promedio</span>
           <div class="kpi-value" id="kpi-kda">--</div>
           <span class="kpi-sub mono" id="kpi-kda-split">0 / 0 / 0</span>
         </article>
 
-        <article class="kpi-card">
+        <article class="kpi-card glass-card">
           <span class="kpi-label">Kill Participation</span>
           <div class="kpi-value" id="kpi-kp">--%</div>
           <span class="kpi-sub">Participación en kills del equipo</span>
         </article>
 
-        <article class="kpi-card">
+        <article class="kpi-card glass-card">
           <span class="kpi-label">CS / min</span>
           <div class="kpi-value" id="kpi-cs">--</div>
-          <span class="kpi-sub">Eficiencia de farmeo</span>
+          <span class="kpi-sub">Eficiencia de oleadas y jungla</span>
         </article>
 
-        <article class="kpi-card">
+        <article class="kpi-card glass-card">
           <span class="kpi-label">Daño / min (DPM)</span>
           <div class="kpi-value" id="kpi-dpm">--</div>
           <span class="kpi-sub">Daño a campeones por minuto</span>
         </article>
 
-        <article class="kpi-card">
+        <article class="kpi-card glass-card">
           <span class="kpi-label">Visión / min (VSPM)</span>
           <div class="kpi-value" id="kpi-vspm">--</div>
           <span class="kpi-sub">Control de mapa y centinelas</span>
         </article>
 
-        <article class="kpi-card">
+        <article class="kpi-card glass-card">
           <span class="kpi-label">Oro / min (GPM)</span>
           <div class="kpi-value" id="kpi-gpm">--</div>
           <span class="kpi-sub">Generación económica</span>
         </article>
 
-        <article class="kpi-card kpi-card-highlight">
+        <article class="kpi-card glass-card kpi-card-highlight">
           <div class="kpi-head-row">
             <span class="kpi-label">Consistencia</span>
             <span id="kpi-consistency-rating" class="consistency-badge">--</span>
@@ -129,8 +210,8 @@
       </section>
 
       <!-- Gráficos principales -->
-      <section id="charts-section" class="charts-grid hidden">
-        <article class="panel">
+      <section id="charts-section" class="charts-grid hidden fade-in">
+        <article class="panel glass-card">
           <div class="panel-header">
             <div>
               <h3>Evolución de KDA y CS/min</h3>
@@ -142,7 +223,7 @@
           </div>
         </article>
 
-        <article class="panel">
+        <article class="panel glass-card">
           <div class="panel-header">
             <div>
               <h3>Rendimiento por Campeón</h3>
@@ -155,9 +236,41 @@
         </article>
       </section>
 
+      <!-- Plan de Mejora Global y Recursos Gratuitos -->
+      <section id="coaching-section" class="coaching-stack hidden fade-in">
+        <article class="panel glass-card coaching-panel">
+          <div class="panel-header coaching-header">
+            <div>
+              <span class="section-eyebrow">Motor de Coaching Táctico</span>
+              <h3>Plan de Mejora Global · 3 Hábitos Prioritarios</h3>
+              <p class="panel-subtitle" id="coaching-subtitle">
+                Focos detectados a partir del promedio de tus últimas partidas y tu rol principal
+              </p>
+            </div>
+            <span id="primary-role-pill" class="pill pill-gold">Rol principal: --</span>
+          </div>
+
+          <div id="global-plan-grid" class="global-plan-grid"></div>
+        </article>
+
+        <article class="panel glass-card">
+          <div class="panel-header">
+            <div>
+              <span class="section-eyebrow">Biblioteca Curada</span>
+              <h3>Guías y Recursos Gratuitos Recomendados</h3>
+              <p class="panel-subtitle">
+                Seleccionados automáticamente según tus puntos de mejora y rol principal
+              </p>
+            </div>
+          </div>
+
+          <div id="resources-grid" class="resources-grid"></div>
+        </article>
+      </section>
+
       <!-- Desglose por Rol y Campeón -->
-      <section id="breakdown-section" class="breakdown-grid hidden">
-        <article class="panel">
+      <section id="breakdown-section" class="breakdown-grid hidden fade-in">
+        <article class="panel glass-card">
           <div class="panel-header">
             <h3>Desglose por Rol</h3>
             <p class="panel-subtitle">Rendimiento según posición en el mapa</p>
@@ -165,10 +278,10 @@
           <div id="roles-list" class="roles-list"></div>
         </article>
 
-        <article class="panel">
+        <article class="panel glass-card">
           <div class="panel-header">
             <h3>Resumen de Campeones</h3>
-            <p class="panel-subtitle">Métricas clave por campeón</p>
+            <p class="panel-subtitle">Métricas clave con iconos oficiales Data Dragon</p>
           </div>
           <div class="table-scroll">
             <table class="compact-table">
@@ -188,12 +301,14 @@
         </article>
       </section>
 
-      <!-- Historial de partidas -->
-      <section id="history-section" class="panel hidden">
+      <!-- Historial de partidas con Iconos y Panel Desplegable de Coaching -->
+      <section id="history-section" class="panel glass-card hidden fade-in">
         <div class="panel-header history-header">
           <div>
-            <h3>Historial Táctico de Partidas</h3>
-            <p class="panel-subtitle">Detalle completo con etiquetas tácticas automáticas</p>
+            <h3>Historial Táctico y Coaching por Partida</h3>
+            <p class="panel-subtitle">
+              Haz clic en <strong>“Ver análisis y consejos”</strong> en cualquier partida para revisar aciertos y mejoras concretas
+            </p>
           </div>
           <div class="filter-group" role="group" aria-label="Filtrar partidas">
             <button type="button" class="filter-btn active" data-filter="all">Todas</button>
@@ -210,12 +325,10 @@
                 <th>Campeón / Rol</th>
                 <th>Cola / Duración</th>
                 <th>K / D / A</th>
-                <th>KP%</th>
-                <th>CS (CS/m)</th>
-                <th>DPM</th>
-                <th>VSPM</th>
-                <th>Oro/m</th>
+                <th>CS / min</th>
+                <th>Visión</th>
                 <th>Etiquetas Tácticas</th>
+                <th class="col-action">Coaching</th>
               </tr>
             </thead>
             <tbody id="matches-tbody"></tbody>
@@ -226,7 +339,8 @@
 
     <footer class="footer">
       <p>
-        LoL Tactical Tracker · FastAPI + SQLite + Chart.js · Región LAS (<code>americas.api.riotgames.com</code>)
+        LoL Tactical Tracker · FastAPI + SQLite + Data Dragon CDN + Chart.js ·
+        No afiliado con Riot Games
       </p>
     </footer>
   </div>
